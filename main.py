@@ -2,7 +2,7 @@
 """
 Social Hub AI Recommendation API
 Version: 0.2.0
-TF-IDF Content-Based Recommendation System
+Content-Based Recommendations using TF-IDF
 """
 
 import os
@@ -16,29 +16,28 @@ from pydantic import BaseModel, Field
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from scipy.sparse import csr_matrix
 
 
-# ==========================================
+# ==================================================
 # APPLICATION
-# ==========================================
+# ==================================================
 
 app = FastAPI(
     title="Social Hub AI Recommendation API",
-    version="0.2.0",
+    version="0.2.0"
 )
 
 
-# ==========================================
+# ==================================================
 # CONFIGURATION
-# ==========================================
+# ==================================================
 
 API_KEY = os.getenv("AI_API_KEY", "").strip()
 
 
-# ==========================================
+# ==================================================
 # DATA MODELS
-# ==========================================
+# ==================================================
 
 class Post(BaseModel):
     id: int
@@ -63,16 +62,16 @@ class RecommendationRequest(BaseModel):
     interactions: list[Interaction] = Field(default_factory=list)
 
 
-# ==========================================
-# API KEY SECURITY
-# ==========================================
+# ==================================================
+# API KEY VALIDATION
+# ==================================================
 
 def verify_api_key(x_api_key: Optional[str]):
 
     if not API_KEY:
         raise HTTPException(
             status_code=503,
-            detail="API key is not configured on the server"
+            detail="API key is not configured"
         )
 
     if not x_api_key or not hmac.compare_digest(
@@ -80,13 +79,13 @@ def verify_api_key(x_api_key: Optional[str]):
     ):
         raise HTTPException(
             status_code=401,
-            detail="Invalid API Key"
+            detail="Invalid API key"
         )
 
 
-# ==========================================
+# ==================================================
 # HEALTH CHECK
-# ==========================================
+# ==================================================
 
 @app.get("/health")
 def health():
@@ -98,30 +97,30 @@ def health():
     }
 
 
-# ==========================================
+# ==================================================
 # INTERACTION WEIGHTS
-# ==========================================
+# ==================================================
 
 def get_interaction_weight(interaction: Interaction):
 
-    interaction_type = interaction.interaction_type.lower()
-
-    default_weights = {
+    weights = {
         "like": 1.0,
         "comment": 2.0,
         "share": 3.0,
         "save": 2.5,
-        "view": 0.3,
+        "view": 0.3
     }
 
-    default = default_weights.get(interaction_type, 1.0)
+    interaction_type = interaction.interaction_type.lower()
 
-    return max(0.0, interaction.weight * default)
+    base_weight = weights.get(interaction_type, 1.0)
+
+    return max(0.0, base_weight * interaction.weight)
 
 
-# ==========================================
+# ==================================================
 # RECOMMENDATION ENGINE
-# ==========================================
+# ==================================================
 
 @app.post("/recommendations")
 def recommend(
@@ -132,13 +131,13 @@ def recommend(
     )
 ):
 
-    # Security
+    # 1. Verify API key
     verify_api_key(x_api_key)
 
     posts = request.posts
     interactions = request.interactions
 
-    # No posts
+    # 2. Empty posts
     if not posts:
         return {
             "user_id": request.user_id,
@@ -146,13 +145,10 @@ def recommend(
             "recommendations": []
         }
 
-    # --------------------------------------
-    # Remove empty posts
-    # --------------------------------------
-
+    # 3. Remove empty posts
     valid_posts = [
         post for post in posts
-        if post.content.strip()
+        if post.content and post.content.strip()
     ]
 
     if not valid_posts:
@@ -162,10 +158,7 @@ def recommend(
             "recommendations": []
         }
 
-    # --------------------------------------
-    # TF-IDF DOCUMENTS
-    # --------------------------------------
-
+    # 4. Prepare documents
     post_contents = [
         post.content for post in valid_posts
     ]
@@ -173,14 +166,14 @@ def recommend(
     interaction_contents = [
         interaction.content
         for interaction in interactions
-        if interaction.content.strip()
+        if interaction.content and interaction.content.strip()
     ]
 
     documents = post_contents + interaction_contents
 
+    # 5. TF-IDF
     vectorizer = TfidfVectorizer(
         lowercase=True,
-        stop_words=None,
         ngram_range=(1, 2),
         max_features=5000
     )
@@ -199,78 +192,76 @@ def recommend(
             "recommendations": []
         }
 
-    # --------------------------------------
-    # USER PROFILE
-    # --------------------------------------
-
+    # 6. Identify interacted posts
     interacted_ids = {
         interaction.post_id
         for interaction in interactions
     }
 
+    # 7. Build user profile
     if interactions:
 
-        interaction_vectors = vectorizer.transform([
-            interaction.content
-            for interaction in interactions
-        ])
+        valid_interactions = [
+            interaction for interaction in interactions
+            if interaction.content and interaction.content.strip()
+        ]
 
-        weights = np.asarray([
-            get_interaction_weight(interaction)
-            for interaction in interactions
-        ], dtype=float)
+        if valid_interactions:
 
-        # Sparse matrix multiplication.
-        # Avoid numpy.matrix completely.
+            interaction_vectors = vectorizer.transform([
+                interaction.content
+                for interaction in valid_interactions
+            ])
 
-        user_profile = (
-            interaction_vectors.T @ weights
-        )
+            interaction_weights = np.asarray([
+                get_interaction_weight(interaction)
+                for interaction in valid_interactions
+            ], dtype=float)
 
-        user_profile = np.asarray(
-            user_profile
-        ).reshape(1, -1)
+            # Sparse matrix multiplication:
+            # Result remains sparse, never np.matrix.
+            user_vector = (
+                interaction_vectors.T @ interaction_weights
+            ).T.tocsr()
 
-        user_vector = csr_matrix(user_profile)
+            # 8. Calculate cosine similarity
+            similarities = cosine_similarity(
+                candidate_matrix,
+                user_vector
+            ).ravel().tolist()
 
-        # ----------------------------------
-        # COSINE SIMILARITY
-        # ----------------------------------
-
-        similarities = cosine_similarity(
-            candidate_matrix,
-            user_vector
-        ).ravel().tolist()
+        else:
+            similarities = [0.0] * len(valid_posts)
 
     else:
-
         similarities = [0.0] * len(valid_posts)
 
-    # --------------------------------------
-    # RANKING
-    # --------------------------------------
-
+    # 9. Calculate recommendation scores
     results = []
 
     for index, post in enumerate(valid_posts):
 
-        # Do not recommend already interacted posts
+        # Exclude posts already interacted with
         if post.id in interacted_ids:
             continue
 
         similarity = float(similarities[index])
 
-        # Engagement score
         popularity = (
-            post.reaction_count * 1.0
-            + post.comment_count * 2.0
-            + post.share_count * 3.0
+            max(0, post.reaction_count) * 1.0
+            + max(0, post.comment_count) * 2.0
+            + max(0, post.share_count) * 3.0
         )
 
-        # Final score
+        popularity_score = (
+            popularity / (popularity + 10.0)
+            if popularity > 0
+            else 0.0
+        )
+
         final_score = (
             similarity * 0.85
-            + (popularity / (popularity + 10.0)) * 0.15
+            + popularity_score * 0.15
         )
 
         results.append({
@@ -284,21 +275,16 @@ def recommend(
             "score": round(final_score, 4)
         })
 
-    # --------------------------------------
-    # SORT RECOMMENDATIONS
-    # --------------------------------------
-
+    # 10. Sort by score
     results.sort(
         key=lambda item: item["score"],
         reverse=True
     )
 
+    # 11. Limit results
     recommendations = results[:request.limit]
 
-    # --------------------------------------
-    # RESPONSE
-    # --------------------------------------
-
+    # 12. Return response
     return {
         "user_id": request.user_id,
         "method": "tfidf_content_based",
