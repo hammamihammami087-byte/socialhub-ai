@@ -10,6 +10,13 @@ from sklearn.metrics.pairwise import cosine_similarity
 import numpy as np
 
 app = FastAPI(title="Social Hub AI Recommendation API", version="0.2.0")
+@app.get("/")
+def home():
+    return {
+        "message": "Social Hub AI is running!",
+        "docs": "/docs",
+        "health": "/health"
+    }
 
 def require_api_key(x_api_key: str | None = Header(default=None)):
     expected = os.getenv("AI_API_KEY", "")
